@@ -16,6 +16,7 @@ import { defaultContextDir, updateContext } from "./src/context.js";
 import { gpsFromJpeg } from "./src/exif.js";
 import { collectOutbound, resolveSendableFile } from "./src/outbound.js";
 import { applyLocation } from "./src/place.js";
+import { eventsRequest, parseSseFrame, shouldCatchUp, unsentBotTexts } from "./src/events.js";
 import { lookupLink, rememberLink, replyNote, replySource } from "./src/reply.js";
 import {
   HTML_MAX,
@@ -588,9 +589,9 @@ async function main() {
       scheduleLiveEdit(chatId);
     });
   };
-  const finishAssistantItem = async (chatId, text) => {
+  const finishAssistantItem = (chatId, text) => {
     const finalText = String(text ?? "");
-    await withLive(async () => {
+    return withLive(async () => {
       if (live) {
         live.text = finalText.length ? finalText : live.text;
         clearLiveTimer();
@@ -612,11 +613,12 @@ async function main() {
         rememberTg(live.messageId, live.text);
         for (const slot of live.overflow ?? []) rememberTg(slot.messageId, live.text);
         lastFinalText = live.text;
+        const sent = live.messageId;
         live = null;
-        return;
+        return sent;
       }
-      if (!finalText.trim()) return;
-      if (finalText === lastFinalText) return;
+      if (!finalText.trim()) return undefined;
+      if (finalText === lastFinalText) return undefined;
       await openLive(chatId, finalText);
       try {
         await flushLocalPhotos(chatId, finalText);
@@ -628,12 +630,14 @@ async function main() {
       } catch (e) {
         console.error(`gateway side: ${describeError(e)}`);
       }
+      const sent = live?.messageId;
       if (live) {
         rememberTg(live.messageId, finalText);
         for (const slot of live.overflow ?? []) rememberTg(slot.messageId, finalText);
       }
       lastFinalText = finalText;
       live = null;
+      return sent;
     });
   };
   const closeLiveIfAny = async (chatId) => {
@@ -666,6 +670,17 @@ async function main() {
     botCache = (await api("/api/bots")).bots ?? [];
     return botCache;
   };
+  let botRefresh = null;
+  const refreshBotsSoon = () => {
+    if (!botRefresh) {
+      botRefresh = refreshBots()
+        .catch((e) => console.error(`gateway bots: ${describeError(e)}`))
+        .finally(() => { botRefresh = null; });
+    }
+    return botRefresh;
+  };
+  const cachedBot = (threadId) => botCache.find((b) => b.threadId === threadId)
+    ?? botCache.find((b) => (b.tasks ?? []).some((t) => t.threadId === threadId));
   const pinnedBot = async () => {
     const bots = await refreshBots();
     const bot = bots.find((b) => b.id === PINNED_BOT_ID);
@@ -676,13 +691,13 @@ async function main() {
     }
     return bot;
   };
-  const botForThread = async (threadId) => {
-    const hit = botCache.find((b) => b.threadId === threadId)
-      ?? botCache.find((b) => (b.tasks ?? []).some((t) => t.threadId === threadId));
+  const botForThread = (threadId) => {
+    const hit = cachedBot(threadId);
     if (hit) return hit;
-    await refreshBots();
-    return botCache.find((b) => b.threadId === threadId)
-      ?? botCache.find((b) => (b.tasks ?? []).some((t) => t.threadId === threadId));
+    // Another bot's new thread is not ours. Waiting here stalls the event
+    // reader, the server buffer fills, and the reply we do care about is cut.
+    void refreshBotsSoon();
+    return undefined;
   };
 
   const transcriber = createTranscriber({ dataDir: DATA_DIR });
@@ -901,13 +916,32 @@ async function main() {
     }
   };
 
+  const catchUpMissedReply = async () => {
+    const chatId = state.ownerChatId;
+    if (!chatId) return;
+    const bot = await pinnedBot();
+    const page = await api(`/api/threads/${bot.threadId}/messages?limit=20`);
+    const missed = unsentBotTexts(page.messages, state.links, lastFinalText);
+    if (!missed.length) return;
+    console.log(`telegram gateway: forwarding ${missed.length} reply(s) missed while the event stream was down`);
+    for (const message of missed) {
+      const tgId = await finishAssistantItem(chatId, message.text);
+      if (!tgId || !message.id) continue;
+      state.links = rememberLink(state.links, tgId, message.id, message.text);
+      saveState(state);
+    }
+  };
+
+  let lastEventId = "";
   const consumeEvents = async () => {
     let failures = 0;
     for (;;) {
+      const cursor = lastEventId;
       try {
-        const res = await fetch(`${SERVER}/api/events`);
+        const request = eventsRequest(cursor);
+        const res = await fetch(`${SERVER}${request.path}`, { headers: request.headers });
         if (!res.body) throw new Error("no body");
-        console.log(`telegram gateway: event stream connected${failures ? ` (after ${failures} failed attempt(s))` : ""}`);
+        console.log(`telegram gateway: event stream connected${failures ? ` (after ${failures} failed attempt(s))` : ""}${cursor ? " (resuming)" : ""}`);
         failures = 0;
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
@@ -920,19 +954,23 @@ async function main() {
           while ((sep = buf.indexOf("\n\n")) !== -1) {
             const frame = buf.slice(0, sep);
             buf = buf.slice(sep + 2);
-            const data = frame
-              .split("\n")
-              .filter((l) => l.startsWith("data: "))
-              .map((l) => l.slice(6))
-              .join("\n");
-            if (!data) continue;
-            let payload;
-            try {
-              payload = JSON.parse(data);
-            } catch {
+            const parsed = parseSseFrame(frame);
+            if (!parsed.data) {
+              if (parsed.id) lastEventId = parsed.id;
               continue;
             }
+            let payload;
+            try {
+              payload = JSON.parse(parsed.data);
+            } catch {
+              if (parsed.id) lastEventId = parsed.id;
+              continue;
+            }
+            if (shouldCatchUp(payload, cursor)) {
+              await catchUpMissedReply().catch((e) => console.error("gateway catch-up:", describeError(e)));
+            }
             await handleBroadcast(payload).catch((e) => console.error("gateway handle:", describeError(e)));
+            if (parsed.id) lastEventId = parsed.id;
           }
         }
         failures += 1;

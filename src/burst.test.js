@@ -1,11 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  BURST_WINDOW_MS,
   EDIT_MARKER,
   createBurstCoalescer,
   joinBurstTexts,
   markEditedValue,
 } from "./burst.js";
+
+test("a forward burst waits 0.3s, which is too short to finish an edit", () => {
+  assert.equal(BURST_WINDOW_MS, 300);
+});
 
 function harness() {
   const armed = [];

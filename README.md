@@ -35,7 +35,7 @@ node refresh.js
 ## 行為
 
 - 只接受 `allow_username` 的私人聊天。
-- 同一個聊天要送給 OpenMaus 的文字和附件會先等 1 秒。這 1 秒內接著來的訊息併成同一則再送，所以轉發時另外打的附註不會變成兩次提問。指令（`/stop`、`/start`、`/bots`）不等這 1 秒。編輯還在等待的那則會換成新內容並立刻送出。已經送出之後才編輯，會立刻再送一則，開頭是「（編輯過的訊息）」。OpenMaus 沒有改寫舊的使用者訊息，所以那則修正是新的一則。
+- 同一個聊天要送給 OpenMaus 的文字和附件會先等 0.3 秒。這 0.3 秒內接著來的訊息併成同一則再送，所以轉發時另外打的附註不會變成兩次提問。指令（`/stop`、`/start`、`/bots`）不等這 0.3 秒。編輯還在等待的那則會換成新內容並立刻送出。已經送出之後才編輯，會立刻再送一則，開頭是「（編輯過的訊息）」。OpenMaus 沒有改寫舊的使用者訊息，所以那則修正是新的一則。
 - 同一則 OpenMausBot `assistant_text` 在 Telegram 只佔一則，串流用 `editMessageText` 原地更新。
 - 內文走 Bot API 10.1 **`sendRichMessage` / `editMessageText.rich_message`**（[Rich Message Formatting](https://core.telegram.org/bots/api#rich-message-formatting-options)）。`sendRichMessage` 失敗才退回 `parse_mode=HTML`。
 - 有設定圖床時，回覆裡的本機圖片會複製到 `OMB_IMAGE_PUBLISH_DIR`，檔名是內容雜湊，再嵌成 `OMB_IMAGE_PUBLIC_BASE/<雜湊>.jpg`。來源必須在 `OMB_DATA_DIR` 裡，且是 10MB 以內的 jpg／png／gif／webp。progressive JPEG 會先轉成 baseline。圖床寫不進去，或沒有設定圖床時，改用 `sendPhoto`。

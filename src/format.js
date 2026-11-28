@@ -164,6 +164,8 @@ export function richPayload(text) {
 
 const COMPLETE_IMAGE = /!\[([^\]]*)\]\(([^)\n]+)\)/g;
 const INCOMPLETE_LOCAL_IMAGE = /!\[[^\]]*\]\((?:file:\/\/|\/)[^)\n]*$/;
+/** A code span that is nothing but a local image path. Not a link label. */
+const CODE_IMAGE = /(?<!\[)`([^`\n]+)`/g;
 /** Telegram sendPhoto multipart limit for photos. */
 export const LOCAL_PHOTO_MAX_BYTES = 10 * 1024 * 1024;
 
@@ -192,8 +194,20 @@ export function classifyImageTarget(raw) {
   return { kind: "drop" };
 }
 
+/** `` `/abs/shot.png` `` is how the model cites a screenshot. Treat it as an image. */
+function liftCodeImage(line) {
+  return line.replace(CODE_IMAGE, (full, code) => {
+    const kind = classifyImageTarget(code);
+    if (kind.kind !== "local") return full;
+    if (!PHOTO_MIME[extname(kind.path).toLowerCase()]) return full;
+    if (/[)\n]/.test(kind.path)) return full;
+    const label = basename(kind.path).replace(/[[\]]/g, "");
+    return `![${label}](${kind.path})`;
+  });
+}
+
 function rewriteImageLine(line, images, stripIncomplete, urlForPath) {
-  let next = line.replace(COMPLETE_IMAGE, (full, alt, target) => {
+  let next = liftCodeImage(line).replace(COMPLETE_IMAGE, (full, alt, target) => {
     const kind = classifyImageTarget(target);
     if (kind.kind === "remote") return full;
     if (kind.kind === "local") {
@@ -229,7 +243,7 @@ function walkImageLines(text, images, urlForPath) {
 }
 
 /**
- * Pull local `![alt](/path)` out of assistant Markdown.
+ * Pull local `![alt](/path)` and a backtick span that is only that path out of assistant Markdown.
  * https and tg:// images stay inline. The returned text is what Telegram may edit
  * without RICH_MESSAGE_PHOTO_URL_INVALID; `images` are uploaded afterwards.
  */

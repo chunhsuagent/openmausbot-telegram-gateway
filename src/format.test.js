@@ -93,6 +93,34 @@ test("file URLs are local photos and fenced paths are left alone", () => {
   assert.doesNotMatch(split.text, /partial/);
 });
 
+test("a backtick path to a local image is embedded like a markdown image", () => {
+  const src = [
+    "已截圖核對無誤：",
+    "`/data/openmaus/liubiju_hours.png`",
+    "後文 `不是圖.md`",
+    "看 [`/data/openmaus/keep.png`](https://example.com/keep)",
+    "```",
+    "`/tmp/secret.png`",
+    "```",
+  ].join("\n");
+  const split = splitOutgoingImages(src);
+  assert.deepEqual(split.images, [
+    { alt: "liubiju_hours.png", path: "/data/openmaus/liubiju_hours.png" },
+  ]);
+  assert.doesNotMatch(split.text, /liubiju_hours/);
+  assert.match(split.text, /不是圖\.md/);
+  assert.match(split.text, /keep\.png/);
+  assert.match(split.text, /\/tmp\/secret\.png/);
+});
+
+test("a published backtick image is rewritten to its public URL", () => {
+  const text = renderOutgoingMarkdown("`/data/lake.png`", (path) => (
+    path === "/data/lake.png" ? "https://img.example/bed/abc.png" : null
+  ));
+  assert.match(text, /!\[[^\]]*lake\.png[^\]]*\]\(https:\/\/img\.example\/bed\/abc\.png\)/);
+  assert.doesNotMatch(text, /\/data\/lake\.png/);
+});
+
 test("a rejected embedded image becomes a link instead of a photo", () => {
   const text = demoteImages("看 ![現場](https://cdn.example/a.jpg) 就好");
   assert.equal(text, "看 [現場](https://cdn.example/a.jpg) 就好");

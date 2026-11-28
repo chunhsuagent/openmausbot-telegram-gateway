@@ -19,6 +19,12 @@ import { applyLocation } from "./src/place.js";
 import { eventsRequest, parseSseFrame, shouldCatchUp, unsentBotTexts } from "./src/events.js";
 import { lookupLink, rememberLink, replyNote, replySource } from "./src/reply.js";
 import {
+  BURST_WINDOW_MS,
+  createBurstCoalescer,
+  joinBurstTexts,
+  markEditedValue,
+} from "./src/burst.js";
+import {
   HTML_MAX,
   RICH_MAX,
   demoteImages,
@@ -788,7 +794,7 @@ async function main() {
     return receipt;
   };
 
-  const deliverMedia = async (chatId, msg, plan) => {
+  const composeMediaTexts = async (msg, plan) => {
     const images = plan.filter((p) => p.kind === "image");
     const files = plan.filter((p) => p.kind !== "image");
     const imageGroups = chunkBy(images, TURN_IMAGE_MAX_COUNT);
@@ -800,23 +806,128 @@ async function main() {
     const source = replySource(msg);
     const linked = lookupLink(state.links, source?.tgId);
     const quoted = replyNote(source, Boolean(linked));
+    const texts = [];
     for (let i = 0; i < batches.length; i++) {
       const batch = batches[i];
       if (!batch.length) continue;
       const { tags, transcripts, fallback } = await ingestPlan(batch);
       // OpenMaus repeats 「語音轉譯」 in its reply. Posting it here would show the same text twice.
-      await postToBot(chatId, composeIncoming({
+      texts.push(composeIncoming({
         prefix: i === 0 ? prefix : "",
         replyNote: i === 0 ? quoted : "",
         caption: i === 0 ? caption : "",
         tags,
         transcripts,
         fallback,
-      }), {
-        replyToId: i === 0 ? linked : undefined,
-        tgMessageId: i === 0 ? msg.message_id : undefined,
-      });
+      }));
     }
+    return { texts, replyToId: linked };
+  };
+
+  const textPart = (msg, body = msg?.text) => {
+    const text = String(body ?? "").trim();
+    if (!text) return null;
+    const source = replySource(msg);
+    const linked = lookupLink(state.links, source?.tgId);
+    const outbound = [forwardPrefix(msg), replyNote(source, Boolean(linked)), text].filter(Boolean).join("\n");
+    return {
+      messageId: msg.message_id,
+      tgMessageId: msg.message_id,
+      replyToId: linked,
+      kind: "text",
+      ready: Promise.resolve(outbound),
+    };
+  };
+
+  const mediaPart = (msg, plan) => {
+    const source = replySource(msg);
+    const linked = lookupLink(state.links, source?.tgId);
+    return {
+      messageId: msg.message_id,
+      tgMessageId: msg.message_id,
+      replyToId: linked,
+      kind: "media",
+      ready: composeMediaTexts(msg, plan).then((result) => result.texts),
+    };
+  };
+
+  const asEdited = (part) => ({
+    ...part,
+    ready: Promise.resolve(part.ready).then((value) => markEditedValue(value)),
+  });
+
+  const deliverBurst = async (payload) => {
+    if (!payload?.parts?.length) return;
+    const rendered = [];
+    for (const part of payload.parts) {
+      try {
+        const value = await part.ready;
+        const texts = (Array.isArray(value) ? value : [value]).map((text) => String(text ?? "").trim()).filter(Boolean);
+        if (texts.length) rendered.push({ ...part, texts });
+      } catch (e) {
+        console.error(`gateway burst: ${describeError(e)}`);
+        const what = part.kind === "media" ? "附件" : "訊息";
+        await tg.send(payload.chatId, `⚠️ ${what}沒送進 OpenMausBot：${describeError(e)}`);
+      }
+    }
+    const posts = [];
+    for (const part of rendered) {
+      if (!posts.length) posts.push({ texts: [], replyToId: undefined, tgMessageId: undefined });
+      const post = posts[posts.length - 1];
+      post.texts.push(part.texts[0]);
+      if (!post.replyToId && part.replyToId) post.replyToId = part.replyToId;
+      post.tgMessageId = part.tgMessageId;
+      for (const extra of part.texts.slice(1)) posts.push({ texts: [extra] });
+    }
+    for (const post of posts) {
+      const text = joinBurstTexts(post.texts);
+      if (!text) continue;
+      try {
+        await postToBot(payload.chatId, text, { replyToId: post.replyToId, tgMessageId: post.tgMessageId });
+      } catch (e) {
+        console.error(`gateway burst post: ${describeError(e)}`);
+        await tg.send(payload.chatId, `⚠️ 訊息沒送進 OpenMausBot：${describeError(e)}`);
+        return;
+      }
+    }
+  };
+
+  const burstChain = new Map();
+  const enqueueDeliver = (payload) => {
+    if (!payload?.parts?.length) return Promise.resolve();
+    const previous = burstChain.get(payload.chatId) ?? Promise.resolve();
+    const next = previous.then(() => deliverBurst(payload));
+    burstChain.set(payload.chatId, next.catch((e) => console.error(`gateway burst: ${describeError(e)}`)));
+    return next;
+  };
+
+  const bursts = createBurstCoalescer({
+    schedule: (fire) => {
+      const timer = setTimeout(() => {
+        const payload = fire();
+        if (payload) void enqueueDeliver(payload);
+      }, BURST_WINDOW_MS);
+      timer.unref?.();
+      return timer;
+    },
+    cancel: (timer) => clearTimeout(timer),
+  });
+
+  const hold = (chatId, part) => {
+    if (!part) return;
+    startTyping(chatId);
+    bursts.push(chatId, part);
+  };
+
+  const releasePending = (chatId) => enqueueDeliver(bursts.flush(chatId));
+
+  const dropHeld = async (chatId, messageId) => {
+    const removed = bursts.remove(chatId, messageId);
+    if (removed.removed) {
+      if (removed.payload) await enqueueDeliver(removed.payload);
+      return;
+    }
+    await releasePending(chatId);
   };
 
   const albums = new Map();
@@ -826,24 +937,75 @@ async function main() {
     albums.delete(groupId);
     if (bucket.timer) clearTimeout(bucket.timer);
     try {
-      await deliverMedia(bucket.chatId, bucket.msg, bucket.plan);
+      const result = await composeMediaTexts(bucket.msg, bucket.plan);
+      bucket.resolve(result.texts);
     } catch (e) {
-      console.error(`gateway album: ${describeError(e)}`);
-      await tg.send(bucket.chatId, `⚠️ 附件沒送進 OpenMausBot：${describeError(e)}`);
+      bucket.reject(e);
     }
   };
   const queueAlbum = (chatId, msg, plan) => {
     const id = String(msg.media_group_id);
     let bucket = albums.get(id);
     if (!bucket) {
-      bucket = { chatId, msg, plan: [], timer: null };
+      let resolve;
+      let reject;
+      const ready = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      bucket = { chatId, msg, plan: [], timer: null, resolve, reject };
       albums.set(id, bucket);
+      const source = replySource(msg);
+      hold(chatId, {
+        messageId: msg.message_id,
+        tgMessageId: msg.message_id,
+        replyToId: lookupLink(state.links, source?.tgId),
+        kind: "media",
+        ready,
+      });
     }
     bucket.plan.push(...plan);
     if (msg.caption) bucket.msg = { ...bucket.msg, caption: msg.caption };
     if (bucket.timer) clearTimeout(bucket.timer);
     bucket.timer = setTimeout(() => void flushAlbum(id), 700);
     bucket.timer.unref?.();
+  };
+
+  const commandKind = (text) => {
+    if (text.startsWith("/start") || text.startsWith("/bots")) return "menu";
+    if (text.startsWith("/stop")) return "stop";
+    return "";
+  };
+
+  const runCommand = async (chatId, kind) => {
+    if (kind === "menu") {
+      const bot = await pinnedBot();
+      await tg.send(
+        chatId,
+        `This Telegram bot only talks to ${bot.name} (${bot.modelSelection?.model ?? "model"}).\nJust type. /stop interrupts the current turn.`,
+      );
+      return;
+    }
+    const bot = await pinnedBot();
+    await api(`/api/bots/${bot.id}/interrupt`, { method: "POST", body: "{}" });
+    await tg.send(chatId, `🛑 Stopped ${bot.name}.`);
+  };
+
+  const answerPrompt = async (chatId, text) => {
+    const pending = asks.get(promptingAsk);
+    promptingAsk = null;
+    if (!pending || pending.botId !== PINNED_BOT_ID) return false;
+    try {
+      await api(`/api/bots/${pending.botId}/respond`, {
+        method: "POST",
+        body: JSON.stringify({ requestId: pending.ask.requestId, behavior: "answer", message: text }),
+      });
+      await tg.send(chatId, "Answer sent.");
+    } catch (e) {
+      console.error(`gateway respond: ${describeError(e)}`);
+      await tg.send(chatId, `⚠️ Your answer did not get through: ${describeError(e)}`);
+    }
+    return true;
   };
 
   const handleBroadcast = async (payload) => {
@@ -1059,14 +1221,42 @@ async function main() {
       return;
     }
 
+    if (edited && (msg.location || msg.venue)) {
+      const applied = applyLocation(state.liveLocation, msg);
+      state.liveLocation = applied.state;
+      saveState(state);
+      rememberContext({ location: applied.state });
+      if (applied.state?.stopped) await tg.send(chatId, "Live location stopped.");
+      return;
+    }
+
     if (edited) {
-      if (msg.location || msg.venue) {
-        const applied = applyLocation(state.liveLocation, msg);
-        state.liveLocation = applied.state;
-        saveState(state);
-        rememberContext({ location: applied.state });
-        if (applied.state?.stopped) await tg.send(chatId, "Live location stopped.");
+      const editedText = String(msg.text ?? "").trim();
+      const kind = commandKind(editedText);
+      if (kind) {
+        await dropHeld(chatId, msg.message_id);
+        await runCommand(chatId, kind);
+        return;
       }
+      if (promptingAsk && editedText) {
+        const removed = bursts.remove(chatId, msg.message_id);
+        if (removed.payload) await enqueueDeliver(removed.payload);
+        if (await answerPrompt(chatId, editedText)) return;
+      }
+      const plan = mediaPlan(msg);
+      if (bursts.has(chatId, msg.message_id)) {
+        const part = plan.length ? mediaPart(msg, plan) : textPart(msg);
+        if (!part) {
+          const removed = bursts.remove(chatId, msg.message_id);
+          if (removed.payload) await enqueueDeliver(removed.payload);
+          return;
+        }
+        const result = bursts.edit(chatId, msg.message_id, part);
+        if (result.kind === "flush") await enqueueDeliver(result.payload);
+        return;
+      }
+      const part = plan.length ? textPart(msg, msg.caption) : textPart(msg);
+      if (part) await enqueueDeliver({ chatId, parts: [asEdited(part)] });
       return;
     }
 
@@ -1084,17 +1274,11 @@ async function main() {
 
     const plan = mediaPlan(msg);
     if (plan.length) {
-      startTyping(chatId);
       if (msg.media_group_id) {
         queueAlbum(chatId, msg, plan);
         return;
       }
-      try {
-        await deliverMedia(chatId, msg, plan);
-      } catch (e) {
-        console.error(`gateway media: ${describeError(e)}`);
-        await tg.send(chatId, `⚠️ 附件沒送進 OpenMausBot：${describeError(e)}`);
-      }
+      hold(chatId, mediaPart(msg, plan));
       return;
     }
 
@@ -1105,46 +1289,17 @@ async function main() {
       return;
     }
 
-    if (text.startsWith("/start") || text.startsWith("/bots")) {
-      const bot = await pinnedBot();
-      await tg.send(
-        chatId,
-        `This Telegram bot only talks to ${bot.name} (${bot.modelSelection?.model ?? "model"}).\nJust type. /stop interrupts the current turn.`,
-      );
-      return;
-    }
-    if (text.startsWith("/stop")) {
-      const bot = await pinnedBot();
-      await api(`/api/bots/${bot.id}/interrupt`, { method: "POST", body: "{}" });
-      await tg.send(chatId, `🛑 Stopped ${bot.name}.`);
+    const kind = commandKind(text);
+    if (kind) {
+      await dropHeld(chatId, msg.message_id);
+      await runCommand(chatId, kind);
       return;
     }
     if (promptingAsk) {
-      const pending = asks.get(promptingAsk);
-      promptingAsk = null;
-      if (pending && pending.botId === PINNED_BOT_ID) {
-        try {
-          await api(`/api/bots/${pending.botId}/respond`, {
-            method: "POST",
-            body: JSON.stringify({ requestId: pending.ask.requestId, behavior: "answer", message: text }),
-          });
-          await tg.send(chatId, "Answer sent.");
-        } catch (e) {
-          console.error(`gateway respond: ${describeError(e)}`);
-          await tg.send(chatId, `⚠️ Your answer did not get through: ${describeError(e)}`);
-        }
-        return;
-      }
+      await releasePending(chatId);
+      if (await answerPrompt(chatId, text)) return;
     }
-    const source = replySource(msg);
-    const linked = lookupLink(state.links, source?.tgId);
-    const outbound = [forwardPrefix(msg), replyNote(source, Boolean(linked)), text].filter(Boolean).join("\n");
-    try {
-      await postToBot(chatId, outbound, { replyToId: linked, tgMessageId: msg.message_id });
-    } catch (e) {
-      console.error(`gateway text: ${describeError(e)}`);
-      await tg.send(chatId, `⚠️ 訊息沒送進 OpenMausBot：${describeError(e)}`);
-    }
+    hold(chatId, textPart(msg));
   };
 
   const consumeUpdates = async () => {

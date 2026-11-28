@@ -1,7 +1,10 @@
 /** Quiet window before a private-chat burst is one OpenMaus turn.
- * A forward plus the comment typed above it arrives as two updates. */
+ * A forward plus the comment typed above it arrives as two updates,
+ * and the second one follows within a fraction of a second.
+ * Editing the first message takes longer than this, so that correction
+ * is the immediate send after the burst has already gone out. */
 
-export const BURST_WINDOW_MS = 1000;
+export const BURST_WINDOW_MS = 300;
 export const EDIT_MARKER = "（編輯過的訊息）";
 
 export function joinBurstTexts(texts) {

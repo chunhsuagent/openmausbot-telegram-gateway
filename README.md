@@ -1,4 +1,4 @@
-# Unofficial Telegram gateway for OpenMausBot 0.1.84
+# Unofficial Telegram gateway for OpenMausBot 0.1.184
 
 Adapted from closed PR https://github.com/milind-soni/OpenMausBot/pull/110 (never merged).
 Each process is locked to one Telegram account, one bot token, and one harness bot.
@@ -49,6 +49,40 @@ node refresh.js
 
 有些網路沒有到 `api.telegram.org` 的 IPv6 路由。`gateway.js` 會關掉 Node Happy Eyeballs 並優先 IPv4，避免 long poll 停在 `ETIMEDOUT`。
 
+## 多對話（OpenMausBot 0.1.184）
+
+一個 Telegram bot 仍只連一個 OpenMausBot 助理，但可以同時使用該助理的多個對話（thread）。
+
+| 指令／動作 | 行為 |
+|---|---|
+| `/new [名稱]` | `POST /api/bots/:id/tasks {title, select:false}` 開一個獨立對話並設為目前對話。不會改變 OpenMausBot 介面裡選的對話 |
+| `/sessions` | 按鈕列出最近 8 個自己的對話（不含封存、隊友交辦的對話）。✅ 目前、🏠 主對話、⏳ 執行中。選擇存在 state 檔，重啟後保留 |
+| 直接打字 | 送進目前對話（`threadId` 一律明確帶上） |
+| 回覆某則訊息 | 送回那則訊息所屬的對話，不論目前選哪個 |
+| `/stop` | 回覆的對話 → 目前對話（若在執行）→ 唯一在執行的對話；多個在執行時出按鈕選。`interrupt` 帶 `threadId` |
+
+- 每個對話有自己的串流泡泡與鎖，兩個對話同時回覆不會互相覆寫。非目前對話的回覆開頭會標 `〔對話名稱〕`。
+- 每次送出前都用最新的 bot 清單確認對話仍屬於這個助理；不屬於的改送主對話並提示。
+- 助理訊息附帶的圖片／檔案（`message.attachments`）用 OpenMausBot 的 `/api/threads/:t/messages/:m/file` 取出，圖片以 `sendPhoto` 顯示，其他用 `sendDocument`。
+- 本機語音轉文字失敗時不會默默丟掉：出現「🔁 重試轉文字／📎 直接把音檔交給助理／✖️ 取消」。同一則一次只處理一個動作、最多重試 3 次、30 分鐘過期，送出後即刪除，連點不會重送。
+- 核准卡片：一般工具權限與提問可在 Telegram 回答（帶 `threadId`）。會改設定的卡片（團隊設定、MCP、模型、技能、自動化、記憶、信任等 `*Request`）只顯示「拒絕」與選填的 `OMB_TELEGRAM_APP_URL` 連結，請回 OpenMausBot 核准；偽造的允許 callback 也會被擋。伺服器回 403 時提示回原介面處理。Gateway 不會偽造 `Origin` 或其他身分來繞過 OpenMausBot 的權限檢查。
+
+### 身分與網路
+
+- `OMB_TELEGRAM_ALLOW_USER_ID`（建議）和／或 `OMB_TELEGRAM_ALLOW_USERNAME`，至少一個；兩者都設時都要符合。只接私人聊天，callback 也檢查身分。
+- `OMB_SERVER_URL` 必須是 loopback。Gateway 自己不開任何連接埠，只往外連 Telegram 與本機 OpenMausBot。
+
+### 免 root 安裝
+
+```bash
+sh deploy/install-user.sh --bot-id <OpenMausBot bot id> [--cron]
+$EDITOR ~/.openmausbot/telegram-gateway/gateway.env   # token 與允許的帳號，mode 600
+~/.openmausbot/telegram-gateway/run.sh check          # 唯讀檢查：設定、health、bot、對話、事件串流、getMe
+~/.openmausbot/telegram-gateway/run.sh start
+```
+
+`run.sh` 用 `flock` 確保同一份設定只有一個 poller；沒有 token 不會啟動。`--cron` 加一筆 `@reboot`。`node gateway.js --check [--no-telegram]` 不送出任何訊息。
+
 ## Telegram 脈絡 MCP
 
 在 OpenMaus 的 Plugins → MCP servers 貼上並啟用（名稱 `telegram`）。把下面兩個路徑換成 `.env` 裡的 `OMB_NODE_BIN` 與 `OMB_GATEWAY_DIR`：
@@ -75,6 +109,8 @@ stdio，一行一個 JSON。環境變數不要用 `OMB_` 開頭，那是 OpenMau
 `deploy/image-host/nginx.conf` 只回應 32 位雜湊檔名，目錄不列出檔案。`compose.yml.in` 與 `omb-img.yml.in` 是模板。`refresh.js` 在目的路徑有填、且圖床變數齊全時才寫出檔案。compose 內容有變才會 `docker compose up -d`。把 `nginx.conf` 放在 compose 檔旁邊。
 
 ## 測試
+
+`gateway.e2e.test.js` 會用本機假的 Telegram API（`OMB_TELEGRAM_API_BASE`，只接受 https 或 loopback）與假的 OpenMausBot 跑完整 gateway。
 
 ```bash
 npm test

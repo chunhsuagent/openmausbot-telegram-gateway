@@ -37,10 +37,18 @@ export function replyNote(source, linked) {
   return excerpt ? `[回覆]\n${excerpt}` : "";
 }
 
-export function rememberLink(links, tgId, omId, preview) {
+export function rememberLink(links, tgId, omId, preview, threadId) {
   const next = (Array.isArray(links) ? links : []).filter((link) => link.tg !== tgId && link.om !== omId);
-  next.push({ tg: tgId, om: omId, preview: String(preview ?? "").slice(0, 180) });
+  const link = { tg: tgId, om: omId, preview: String(preview ?? "").slice(0, 180) };
+  if (threadId) link.thread = threadId;
+  next.push(link);
   return next.slice(-LIMIT);
+}
+
+/** The OpenMaus thread a Telegram message belongs to, when we recorded it. */
+export function lookupLinkThread(links, tgId) {
+  if (tgId === undefined || tgId === null) return undefined;
+  return (Array.isArray(links) ? links : []).find((link) => link.tg === tgId)?.thread;
 }
 
 export function lookupLink(links, tgId) {
@@ -52,4 +60,18 @@ export function linkByText(links, text) {
   const wanted = String(text ?? "").trim();
   if (!wanted) return undefined;
   return [...(Array.isArray(links) ? links : [])].reverse().find((link) => link.preview.trim() === wanted.slice(0, 180).trim());
+}
+
+/** Telegram bubbles the gateway posted, with the thread they came from. Lets a reply to a bubble whose OpenMaus id is
+ * not known yet still go back to the right conversation. */
+export function rememberBubble(bubbles, tgId, threadId) {
+  if (!tgId || !threadId) return Array.isArray(bubbles) ? bubbles : [];
+  const next = (Array.isArray(bubbles) ? bubbles : []).filter((item) => item.tg !== tgId);
+  next.push({ tg: tgId, thread: threadId });
+  return next.slice(-LIMIT);
+}
+
+export function bubbleThread(bubbles, tgId) {
+  if (tgId === undefined || tgId === null) return undefined;
+  return (Array.isArray(bubbles) ? bubbles : []).find((item) => item.tg === tgId)?.thread;
 }

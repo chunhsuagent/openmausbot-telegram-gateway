@@ -1,8 +1,9 @@
 """Long-running local Whisper for the Telegram gateway.
 
 One JSON object per line on stdin and stdout. The model stays loaded so a
-second voice note does not pay the load cost again. large-v3 with no forced
-language is the setting for Chinese-English technical speech.
+second voice note does not pay the load cost again. large-v3-turbo with no
+forced language handles Chinese-English technical speech in about 1.6 GB of
+RAM; set OMB_STT_MODEL=large-v3 on a machine with memory to spare.
 """
 
 import json
@@ -19,7 +20,7 @@ CACHE = os.environ.get("OMB_STT_CACHE") or os.path.join(
 os.environ["HF_HOME"] = CACHE
 os.makedirs(CACHE, exist_ok=True)
 
-MODEL_NAME = os.environ.get("OMB_STT_MODEL", "large-v3")
+MODEL_NAME = os.environ.get("OMB_STT_MODEL", "large-v3-turbo")
 DEVICE = os.environ.get("OMB_STT_DEVICE", "cpu")
 COMPUTE = os.environ.get("OMB_STT_COMPUTE", "int8")
 

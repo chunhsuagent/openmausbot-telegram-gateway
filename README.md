@@ -41,7 +41,7 @@ node refresh.js
 - 有設定圖床時，回覆裡的本機圖片會複製到 `OMB_IMAGE_PUBLISH_DIR`，檔名是內容雜湊，再嵌成 `OMB_IMAGE_PUBLIC_BASE/<雜湊>.jpg`。來源必須在 `OMB_DATA_DIR` 裡，且是 10MB 以內的 jpg／png／gif／webp。progressive JPEG 會先轉成 baseline。圖床寫不進去，或沒有設定圖床時，改用 `sendPhoto`。`![說明](/絕對路徑)` 以及單獨包成反引號的本機圖片路徑都會嵌在原位。程式碼區塊裡的路徑維持文字。
 - 已經收完的 mermaid 程式碼區塊會在本機畫成 PNG，再嵌回原本那段文字的位置。還沒寫完的區塊維持原始碼，下一則編輯才替換。畫失敗就留下原始碼。第一次使用前執行 `sh mermaid/setup.sh`（`@mermaid-js/mermaid-cli` 與 Chromium 放在 `$OMB_DATA_DIR/mermaid`）。這台機器的 AppArmor 不允許無特權 user namespace，所以 `mermaid/puppeteer.json` 會帶 `--no-sandbox`。
 - thinking／工具期間送 `sendChatAction typing`。
-- 圖片、語音、音訊，以及 PDF／Office／純文字會下載。不滿 12 秒的語音不在這裡轉，音檔交給 OpenMaus。12 秒以上才用本機 Whisper。第一次使用前執行 `sh stt/setup.sh`（權重放在 `$OMB_DATA_DIR/stt`）。執行緒數是 `OMB_STT_CPU_THREADS`，空白則為機器核心數減 2。
+- 圖片、語音、音訊，以及 PDF／Office／純文字會下載。語音和音訊不論長短都用本機 Whisper 轉成文字再送出，因為 OpenMaus 的模型讀不了音檔；轉文字失敗時可按「直接送出音檔」。第一次使用前執行 `sh stt/setup.sh`（權重放在 `$OMB_DATA_DIR/stt`，預設模型 `large-v3-turbo`，約 1.6 GB 記憶體，可用 `OMB_STT_MODEL` 改）。執行緒數是 `OMB_STT_CPU_THREADS`，空白則為機器核心數減 2。
 - 位置與即時位置只寫進 `telegram-context/<bot id>.json`。模型用 MCP `telegram` 的 `get_location` 讀。
 - 有對到的 OpenMaus 訊息會帶 `replyToId`。助理回覆會 `reply` 回該則 Telegram 訊息。
 - 照片若還留著 EXIF GPS，座標記在同一個脈絡檔。

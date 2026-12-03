@@ -25,19 +25,19 @@ test("mediaPlan maps photo and voice, including forwards", () => {
   const voice = mediaPlan({ voice: { file_id: "v", mime_type: "audio/ogg", duration: 4 } });
   assert.equal(voice[0].kind, "file");
   assert.equal(voice[0].suggestedName, "voice.ogg");
-  assert.equal(voice[0].transcribe, false);
+  assert.equal(voice[0].transcribe, true);
 });
 
-test("voice of 15 seconds or less goes to the cloud and longer audio is local whisper", () => {
-  assert.equal(transcribeLocally(0), false);
-  assert.equal(transcribeLocally(3), false);
-  assert.equal(transcribeLocally(15), false);
+test("every voice note and audio file is transcribed locally, short or unknown length included", () => {
+  assert.equal(transcribeLocally(0), true);
+  assert.equal(transcribeLocally(3), true);
+  assert.equal(transcribeLocally(15), true);
   assert.equal(transcribeLocally(16), true);
-  assert.equal(transcribeLocally(undefined), false);
-  const shortVoice = mediaPlan({ voice: { file_id: "v", duration: 15 } });
-  assert.equal(shortVoice[0].transcribe, false);
-  const longVoice = mediaPlan({ voice: { file_id: "v", duration: 16 } });
-  assert.equal(longVoice[0].transcribe, true);
+  assert.equal(transcribeLocally(undefined), true);
+  const shortVoice = mediaPlan({ voice: { file_id: "v", duration: 3 } });
+  assert.equal(shortVoice[0].transcribe, true);
+  const noDuration = mediaPlan({ voice: { file_id: "v" } });
+  assert.equal(noDuration[0].transcribe, true);
   const longAudio = mediaPlan({ audio: { file_id: "a", file_name: "note.mp3", duration: 90 } });
   assert.equal(longAudio[0].transcribe, true);
 });

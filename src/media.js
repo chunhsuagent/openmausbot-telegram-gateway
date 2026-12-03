@@ -116,13 +116,14 @@ function bareMime(value) {
   return String(value ?? "").split(";")[0].trim().toLowerCase();
 }
 
-/** Voice longer than this is transcribed here. This long or shorter goes to the cloud model. */
-export const LOCAL_WHISPER_AFTER_SECONDS = 15;
-
-export function transcribeLocally(durationSeconds) {
-  return typeof durationSeconds === "number"
-    && Number.isFinite(durationSeconds)
-    && durationSeconds > LOCAL_WHISPER_AFTER_SECONDS;
+/**
+ * Every voice note and audio file is transcribed here with local Whisper, whatever its length.
+ * The bot's model cannot listen to audio: an .ogg handed over as a file reaches it only as a path
+ * under ~/.openmausbot/attachments it has no way to play. "Send raw" on a failed transcription still
+ * hands over the file.
+ */
+export function transcribeLocally(_durationSeconds) {
+  return true;
 }
 
 /** One Telegram document, classified the way OpenMaus will store it. */

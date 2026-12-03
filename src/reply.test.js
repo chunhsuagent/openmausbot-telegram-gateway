@@ -26,3 +26,15 @@ test("links are capped and looked up by telegram id", () => {
   assert.equal(lookupLink(links, 0), undefined);
   assert.equal(lookupLink(links, 449), "om-449");
 });
+
+import { bubbleThread, lookupLinkThread, rememberBubble } from "./reply.js";
+
+test("links and bubbles remember their thread", () => {
+  const links = rememberLink([], 10, "om-1", "hi", "t-a");
+  assert.equal(lookupLinkThread(links, 10), "t-a");
+  assert.equal(lookupLinkThread(links, 11), undefined);
+  let bubbles = rememberBubble([], 20, "t-b");
+  bubbles = rememberBubble(bubbles, 20, "t-c");
+  assert.equal(bubbleThread(bubbles, 20), "t-c");
+  assert.equal(rememberBubble(bubbles, 0, "t").length, 1);
+});

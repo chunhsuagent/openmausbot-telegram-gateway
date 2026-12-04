@@ -65,7 +65,7 @@ node refresh.js
 - 每次送出前都用最新的 bot 清單確認對話仍屬於這個助理；不屬於的改送主對話並提示。
 - 助理訊息附帶的圖片／檔案（`message.attachments`）用 OpenMausBot 的 `/api/threads/:t/messages/:m/file` 取出，圖片以 `sendPhoto` 顯示，其他用 `sendDocument`。
 - 本機語音轉文字失敗時不會默默丟掉：出現「🔁 重試轉文字／📎 直接把音檔交給助理／✖️ 取消」。同一則一次只處理一個動作、最多重試 3 次、30 分鐘過期，送出後即刪除，連點不會重送。
-- 核准卡片：一般工具權限與提問可在 Telegram 回答（帶 `threadId`）。會改設定的卡片（團隊設定、MCP、模型、技能、自動化、記憶、信任等 `*Request`）只顯示「拒絕」與選填的 `OMB_TELEGRAM_APP_URL` 連結，請回 OpenMausBot 核准；偽造的允許 callback 也會被擋。伺服器回 403 時提示回原介面處理。Gateway 不會偽造 `Origin` 或其他身分來繞過 OpenMausBot 的權限檢查。
+- 核准卡片：一般工具權限與提問可在 Telegram 回答（帶 `threadId`）。會改設定的卡片（團隊設定、MCP、模型、技能、自動化、記憶、信任等 `*Request`）只顯示「拒絕」與選填的 `OMB_TELEGRAM_APP_URL` 連結，請回 OpenMausBot 核准；偽造的允許 callback 也會被擋。伺服器回 403 時提示回原介面處理。Gateway 不會偽造 `Origin` 或其他身分來繞過 OpenMausBot 的權限檢查。只有 OpenMausBot 真的存下、還沒回答的卡片才會送到 Telegram：完全存取（Full access）或連線範圍已自動核准的請求不會留下卡片，gateway 只記一行 `skipped …` 日誌，不再傳「🔐 … 想使用 …」。提問一律轉送；查卡片失敗時也照常轉送，避免漏掉要人處理的核准。
 
 ### 身分與網路
 

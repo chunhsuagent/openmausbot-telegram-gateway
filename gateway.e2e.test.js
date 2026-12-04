@@ -260,9 +260,29 @@ test("gateway end to end against mock Telegram and mock OpenMausBot", { timeout:
     await until(() => tg.calls.some((c) => c.body.callback_query_id === "cb3"), "forged allow answer");
     assert.equal(om.posts.filter((p) => p.path.endsWith("/respond")).length, 0);
 
-    // An ordinary permission card is answered with its thread.
+    // Full access: OpenMausBot broadcasts the request, approves it itself and stores no card. Telegram stays quiet.
+    const sentBeforeAuto = tg.sent().length;
+    om.emit({ kind: "runtime", event: { threadId: research, type: "request.opened", requestId: "req-auto", requestType: "permission", tool: "other", summary: "Run mcp_agents_coordinate_bots" } });
+    om.emit({ kind: "runtime", event: { threadId: research, type: "request.resolved", requestId: "req-auto", behavior: "allow", source: "user" } });
+    // A card already answered in the app is not sent either.
+    om.threadMessages.set(research, [
+      { id: "m-card", card: { requestId: "req-mcp", mcpRequest: { name: "x" } } },
+      { id: "m-done", card: { requestId: "req-done", tool: "Read", answered: "allow" } },
+    ]);
+    om.emit({ kind: "runtime", event: { threadId: research, type: "request.opened", requestId: "req-done", requestType: "permission", tool: "read", summary: "File notes.md" } });
+
+    // An ordinary permission card that waits on a person is answered with its thread.
+    om.threadMessages.set(research, [
+      { id: "m-card", card: { requestId: "req-mcp", mcpRequest: { name: "x" } } },
+      { id: "m-bash", card: { requestId: "req-bash", tool: "Bash" } },
+    ]);
     om.emit({ kind: "runtime", event: { threadId: research, type: "request.opened", requestId: "req-bash", requestType: "permission", tool: "Bash", summary: "ls" } });
     await until(() => tg.sent().some((c) => /想使用 Bash/.test(tg.textOf(c))), "permission card");
+    // Events are handled in order, so the two quiet requests were already decided.
+    const sinceAuto = tg.sent().slice(sentBeforeAuto).map((c) => tg.textOf(c));
+    assert.equal(sinceAuto.filter((text) => /mcp_agents_coordinate_bots|notes\.md|已在別處處理/.test(text)).length, 0, sinceAuto.join("\n"));
+    assert.equal(sinceAuto.length, 1, sinceAuto.join("\n"));
+    assert.match(log, /skipped permission \(other\): OpenMausBot answered it/);
     tg.push({ callback_query: { id: "cb4", from: OWNER, data: "req:req-bash:allow", message: { message_id: 3, chat: CHAT } } });
     const respond = await until(() => om.posts.find((p) => p.path.endsWith("/respond")), "respond");
     assert.deepEqual(respond.body, { requestId: "req-bash", behavior: "allow", threadId: research });

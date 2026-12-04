@@ -34,6 +34,19 @@ export function findCard(messages, requestId) {
   return (Array.isArray(messages) ? messages : []).find((message) => message?.card?.requestId === requestId)?.card;
 }
 
+/** What to do with a `request.opened` runtime event.
+ * OpenMausBot broadcasts every provider request before deciding it. Under Full access (or a connector scope) it then
+ * answers the request itself and stores no card: nothing waits on a person, so nothing may buzz Telegram. Only a stored,
+ * unanswered card is waiting on a person. A question always reaches the person, and a failed card lookup forwards the
+ * request rather than risk hiding an approval that nobody else will see.
+ * @param {{ requestType?: string, lookup?: { ok: boolean, card?: object | null } }} input
+ * @returns {"forward" | "answered"} */
+export function askDisposition({ requestType, lookup } = {}) {
+  if (!lookup?.ok) return "forward";
+  if (lookup.card) return lookup.card.answered ? "answered" : "forward";
+  return requestType === "question" ? "forward" : "answered";
+}
+
 export function keyboardFor(ask) {
   const id = ask.requestId ?? "";
   if (ask.appOnly) {

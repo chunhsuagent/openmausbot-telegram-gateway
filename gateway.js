@@ -38,7 +38,7 @@ import {
   threadBelongs,
   threadPrefix,
 } from "./src/sessions.js";
-import { askHeader, findCard, keyboardFor, needsAppApproval, refusedHint, safeAppUrl } from "./src/cards.js";
+import { askDisposition, askHeader, findCard, keyboardFor, needsAppApproval, refusedHint, safeAppUrl } from "./src/cards.js";
 import { allowRule, describeRule, isAllowedUser as allowedBy, isLoopbackUrl } from "./src/identity.js";
 import {
   VoiceTranscriptionError,
@@ -1184,20 +1184,21 @@ async function main() {
     return true;
   };
 
-  /** The stored card tells whether this request may be approved from Telegram at all. */
+  /** The stored card tells whether a person must answer this request at all, and whether Telegram may approve it.
+   * `ok: false` means the lookup itself failed, which is not the same as "no card". */
   const cardFor = async (threadId, requestId) => {
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, 400));
       try {
         const page = await api(`/api/threads/${threadId}/messages?limit=40`);
         const card = findCard(page.messages, requestId);
-        if (card) return card;
+        if (card) return { ok: true, card };
       } catch (e) {
         console.error(`gateway card lookup: ${describeError(e)}`);
-        return null;
+        return { ok: false, card: null };
       }
-      await new Promise((r) => setTimeout(r, 400));
     }
-    return null;
+    return { ok: true, card: null };
   };
 
   /** Files and images the bot attached to a message: fetched through OpenMausBot's own per-message file route,
@@ -1274,10 +1275,17 @@ async function main() {
         }
         break;
       case "request.opened": {
-        const card = event.requestId ? await cardFor(threadId, event.requestId) : null;
+        const requestType = event.requestType === "question" ? "question" : "permission";
+        const lookup = event.requestId ? await cardFor(threadId, event.requestId) : { ok: false, card: null };
+        // OpenMausBot broadcasts every request before it decides it; Full access then answers it without a card.
+        if (askDisposition({ requestType, lookup }) === "answered") {
+          console.log(`telegram gateway: skipped ${requestType} (${event.tool ?? "tool"}): OpenMausBot answered it, no card is waiting`);
+          break;
+        }
+        const card = lookup.card;
         const ask = {
           requestId: event.requestId,
-          requestType: event.requestType === "question" ? "question" : "permission",
+          requestType,
           tool: event.tool ?? "tool",
           summary: event.summary ?? "",
           choices: event.choices,

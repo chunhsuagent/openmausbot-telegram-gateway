@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { askHeader, findCard, keyboardFor, needsAppApproval, refusedHint, safeAppUrl } from "./cards.js";
+import { askDisposition, askHeader, findCard, keyboardFor, needsAppApproval, refusedHint, safeAppUrl } from "./cards.js";
 
 test("needsAppApproval flags configuration cards only", () => {
   assert.equal(needsAppApproval({ requestId: "r", teamSetupRequest: { x: 1 } }), true);
@@ -45,4 +45,23 @@ test("safeAppUrl only keeps https", () => {
   assert.equal(safeAppUrl("http://127.0.0.1:8799"), "");
   assert.equal(safeAppUrl("javascript:alert(1)"), "");
   assert.equal(safeAppUrl(""), "");
+});
+
+test("askDisposition stays quiet when OpenMausBot answered the request itself", () => {
+  // Full access: the request was broadcast, then approved without a stored card.
+  assert.equal(askDisposition({ requestType: "permission", lookup: { ok: true, card: null } }), "answered");
+  // Answered in the app before the gateway looked.
+  assert.equal(askDisposition({ requestType: "permission", lookup: { ok: true, card: { requestId: "r", answered: "allow" } } }), "answered");
+  assert.equal(askDisposition({ requestType: "question", lookup: { ok: true, card: { requestId: "r", answered: "answer" } } }), "answered");
+});
+
+test("askDisposition forwards cards that wait on a person, questions, and failed lookups", () => {
+  assert.equal(askDisposition({ requestType: "permission", lookup: { ok: true, card: { requestId: "r", tool: "Bash" } } }), "forward");
+  assert.equal(askDisposition({ requestType: "permission", lookup: { ok: true, card: { requestId: "r", mcpRequest: {} } } }), "forward");
+  // A question is never answered for the person, so it always reaches Telegram.
+  assert.equal(askDisposition({ requestType: "question", lookup: { ok: true, card: null } }), "forward");
+  // The lookup failed: better a stale card than a hidden approval.
+  assert.equal(askDisposition({ requestType: "permission", lookup: { ok: false, card: null } }), "forward");
+  assert.equal(askDisposition({ requestType: "permission" }), "forward");
+  assert.equal(askDisposition(), "forward");
 });

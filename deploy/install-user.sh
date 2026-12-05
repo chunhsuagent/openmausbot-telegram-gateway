@@ -79,6 +79,9 @@ load_env() {
   set +a
 }
 running() { [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2>/dev/null; }
+# The flock is held by whichever copy is polling, whether this script started it or a
+# supervisor (systemd, another shell) runs "foreground". The pid file only knows the former.
+lock_held() { [ -f "$LOCK" ] && ! flock -n "$LOCK" true 2>/dev/null; }
 
 case "${1:-status}" in
   check)
@@ -102,6 +105,8 @@ case "${1:-status}" in
     ;;
   start)
     if running; then echo "already running (pid $(cat "$PIDF"))"; exit 0; fi
+    rm -f "$PIDF"
+    if lock_held; then echo "already running under another supervisor (lock $LOCK is held)"; exit 0; fi
     load_env
     [ -n "${TELEGRAM_BOT_TOKEN:-}" ] || { echo "not started: TELEGRAM_BOT_TOKEN is empty in $HOME_DIR/gateway.env" >&2; exit 3; }
     setsid nohup "$0" foreground >>"$LOG" 2>&1 < /dev/null &
@@ -109,10 +114,14 @@ case "${1:-status}" in
     echo "started (pid $!), log $LOG"
     ;;
   stop)
-    if running; then kill -- "-$(cat "$PIDF")" 2>/dev/null || kill "$(cat "$PIDF")"; rm -f "$PIDF"; echo stopped; else echo "not running"; fi
+    if running; then kill -- "-$(cat "$PIDF")" 2>/dev/null || kill "$(cat "$PIDF")"; rm -f "$PIDF"; echo stopped
+    elif lock_held; then echo "not stopped: another supervisor runs it (lock $LOCK is held); stop it there, e.g. systemctl stop openmausbot-telegram" >&2; exit 1
+    else rm -f "$PIDF"; echo "not running"; fi
     ;;
   status)
-    if running; then echo "running (pid $(cat "$PIDF"))"; else echo "not running"; fi
+    if running; then echo "running (pid $(cat "$PIDF"))"
+    elif lock_held; then echo "running under another supervisor (lock $LOCK is held)"
+    else echo "not running"; fi
     ;;
   *) echo "usage: $0 start|stop|status|check|foreground" >&2; exit 64 ;;
 esac

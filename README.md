@@ -81,7 +81,9 @@ $EDITOR ~/.openmausbot/telegram-gateway/gateway.env   # token 與允許的帳號
 ~/.openmausbot/telegram-gateway/run.sh start
 ```
 
-`run.sh` 用 `flock` 確保同一份設定只有一個 poller；沒有 token 不會啟動。`--cron` 加一筆 `@reboot`。`node gateway.js --check [--no-telegram]` 不送出任何訊息。
+`run.sh` 用 `flock` 確保同一份設定只有一個 poller；沒有 token 不會啟動。`--cron` 加一筆 `@reboot`。
+
+若改由 systemd 等外部程式執行 `run.sh foreground`（建議，主服務重啟或程序異常結束都會自動拉起），`status` 依 lock 判斷，會顯示 `running under another supervisor`；`start` 不會再啟動第二份，`stop` 會拒絕並提示改用該 supervisor 停止。`node gateway.js --check [--no-telegram]` 不送出任何訊息。
 
 ## Telegram 脈絡 MCP
 
